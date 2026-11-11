@@ -2,6 +2,14 @@ name: Publish
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - release
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -18,19 +26,18 @@ jobs:
           ref: ${{ github.ref }}
           fetch-depth: 0
 
-      - name: Sign the build
-        uses: signpath/github-action-submit-signing-request@v1
+      - name: Read app version
+        id: version
+        run: |
+          $ver = (Get-Content -Path "app\Program.cs" | Select-String -Pattern 'AppVersion\s=\s"(.+)"' -AllMatches).Matches.Groups[1].Value
+          echo "APP_VERSION=$ver" >> $env:GITHUB_ENV
+          echo "tag=v$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
         with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
-          project-slug: parsec-vdd
-          signing-policy-slug: release-signing
-          artifact-configuration-slug: zipped-exe
-          github-artifact-id: "${{ needs.build.outputs.artifact-id }}"
-          wait-for-completion: true
-          output-artifact-directory: bin
-          parameters: |
-            Version: "${{ github.ref_name }}"
+          name: ${{ needs.build.outputs.artifact-name }}
+          path: bin
 
       - name: Fetch distro branch
         uses: actions/checkout@v4
@@ -42,39 +49,25 @@ jobs:
       - name: Make setup installer & portable app
         run: |
           mkdir distro\publish
-          Compress-Archive -Path bin\* -DestinationPath distro\publish\portable.zip -Force
+          Compress-Archive -Path bin\* -DestinationPath "distro\publish\ParsecDisplay-v$($env:APP_VERSION)-portable.zip" -Force
           cd distro
           & "$env:ProgramFiles (x86)\Inno Setup 6\iscc.exe" setup.iss
+          Copy-Item "out\*.exe" "publish\" -Force
 
-      - name: Upload installer output
-        uses: actions/upload-artifact@v4
-        id: artifact-upload-installer-step
-        with:
-          name: setup-installer
-          path: |
-            distro/out/*.exe
-
-      - name: Sign the installer
-        uses: signpath/github-action-submit-signing-request@v1
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
-          project-slug: parsec-vdd
-          signing-policy-slug: release-signing
-          artifact-configuration-slug: zipped-exe
-          github-artifact-id: "${{steps.artifact-upload-installer-step.outputs.artifact-id}}"
-          wait-for-completion: true
-          output-artifact-directory: distro/publish
-          parameters: |
-            Version: "${{ github.ref_name }}"
-
-      - name: Delete unwanted artifacts
-        uses: geekyeggo/delete-artifact@v5
-        with:
-          name: "*"
-
-      - name: Upload signed output
+      - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ needs.build.outputs.artifact-name }}
-          path: distro/publish/
+          name: ${{ needs.build.outputs.artifact-name }}-release
+          path: distro/publish/*
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ParsecDisplay ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          files: |
+            distro/publish/*.exe
+            distro/publish/*.zip
+          generate_release_notes: true
+
