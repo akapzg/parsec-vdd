@@ -13,6 +13,12 @@ on:
         default: false
 
   workflow_call:
+    inputs:
+      ref:
+        description: Git ref or commit SHA to build
+        type: string
+        required: false
+        default: ''
     outputs:
       artifact-id:
         description: Uploaded artifact ID
@@ -32,13 +38,14 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.ref }}
+          ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
 
       - name: Prepare envars
         run: |
-          echo "SHORT_SHA=$("${{ github.sha }}".Substring(0, 8))" >> $env:GITHUB_ENV
-          echo "APP_VERSION=$((Get-Content -Path "app\Program.cs" | Select-String -Pattern 'AppVersion\s=\s"(.+)"' -AllMatches).Matches.Groups[1].Value)" >> $env:GITHUB_ENV
+          $sha = (git rev-parse HEAD).Trim()
+          echo "SHORT_SHA=$($sha.Substring(0, 8))" >> $env:GITHUB_ENV
+          echo "APP_VERSION=$((Get-Content -Path "app\Program.cs" | Select-String -Pattern 'AppVersion\s*=\s*"([^"]+)"' -AllMatches).Matches.Groups[1].Value)" >> $env:GITHUB_ENV
 
       - name: Target .NET 4.8
         if: ${{ inputs.net480 }}
