@@ -1,0 +1,99 @@
+name: Auto Release on Version Bump
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Force merge main into release and publish even if AppVersion did not increase
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  check-and-merge:
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+      release_sha: ${{ steps.check.outputs.release_sha }}
+      version: ${{ steps.check.outputs.version }}
+
+    steps:
+      - name: Checkout release branch
+        uses: actions/checkout@v4
+        with:
+          ref: release
+          fetch-depth: 0
+
+      - name: Fetch main branch
+        run: git fetch origin main
+
+      - name: Compare AppVersion and merge if bumped
+        id: check
+        shell: bash
+        env:
+          FORCE_RELEASE: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+
+          MAIN_VER=$(git show origin/main:app/Program.cs | sed -n 's/.*AppVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1 | tr -d '\r')
+          REL_VER=$(git show HEAD:app/Program.cs | sed -n 's/.*AppVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1 | tr -d '\r')
+
+          echo "main AppVersion: ${MAIN_VER}"
+          echo "release AppVersion: ${REL_VER}"
+
+          if [ -z "$MAIN_VER" ] || [ -z "$REL_VER" ]; then
+            echo "::error::Failed to parse AppVersion from app/Program.cs"
+            exit 1
+          fi
+
+          IS_BUMPED=$(python3 -c '
+          import sys
+          def parse(v):
+              return tuple(int(p) for p in v.strip().lstrip("vV").split("."))
+          print("true" if parse(sys.argv[1]) > parse(sys.argv[2]) else "false")
+          ' "$MAIN_VER" "$REL_VER")
+
+          if [ "$IS_BUMPED" != "true" ] && [ "$FORCE_RELEASE" != "true" ]; then
+            echo "AppVersion did not increase (${REL_VER} -> ${MAIN_VER}). Skipping merge and build."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Version bump detected (${REL_VER} -> ${MAIN_VER}) or force enabled. Merging main into release..."
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git merge --no-commit --no-ff origin/main || true
+
+          # Always preserve release branch's custom workflows so GITHUB_TOKEN can push cleanly
+          git rm -rf --ignore-unmatch .github/workflows
+          git checkout HEAD -- .github/workflows
+
+          if git ls-files -u | grep -q .; then
+            echo "::error::Merge conflicts detected outside .github/workflows/:"
+            git ls-files -u
+            exit 1
+          fi
+
+          if ! git diff --cached --quiet || [ -f .git/MERGE_HEAD ]; then
+            git commit -m "chore(release): merge main for v${MAIN_VER}"
+            git push origin release
+          fi
+
+          NEW_SHA=$(git rev-parse HEAD)
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "release_sha=${NEW_SHA}" >> "$GITHUB_OUTPUT"
+          echo "version=${MAIN_VER}" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: check-and-merge
+    if: needs.check-and-merge.outputs.should_release == 'true'
+    uses: akapzg/parsec-vdd/.github/workflows/publish.yml@release
+    with:
+      ref: ${{ needs.check-and-merge.outputs.release_sha }}
